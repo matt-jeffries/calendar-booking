@@ -6,9 +6,12 @@ import { blocksSlot, bufferedRange, calendarBusyTimes, isBookingEvent } from "@/
 import { enforceRateLimit, readJsonBody, requireSameOrigin } from "@/lib/http-security";
 import { ukLocalToUtcIso } from "@/lib/client-time";
 import { getBookingConfig } from "@/lib/runtime-config";
+import { isOwnerKey, ownerManageUrl } from "@/lib/owner-access";
+import { sendAttendeeChangeNotification } from "@/lib/booking-notifications";
 
-function publicBooking(booking: BookingRow) {
+function publicBooking(booking: BookingRow, isOwner = false) {
   return {
+    ...(isOwner ? { viewer: "owner", email: booking.email, context: booking.context } : { viewer: "attendee" }),
     name: booking.name,
     start_local: booking.start_local,
     end_local: booking.end_local,
@@ -45,9 +48,11 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
   if (!env.DB) return Response.json({ error: "Bookings are temporarily unavailable. Try again later." }, { status: 503 });
   const limited = await enforceRateLimit(request, "manage-read", 120, 10 * 60);
   if (limited) return limited;
-  const booking = await bookingByToken((await context.params).token);
+  const { token } = await context.params;
+  const booking = await bookingByToken(token);
   if (!booking) return Response.json({ error: "This booking link is not valid." }, { status: 404 });
-  return Response.json({ booking: publicBooking(booking) }, { headers: { "cache-control": "private, no-store" } });
+  const isOwner = await isOwnerKey(token, new URL(request.url).searchParams.get("owner"));
+  return Response.json({ booking: publicBooking(booking, isOwner) }, { headers: { "cache-control": "private, no-store" } });
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ token: string }> }) {
@@ -72,13 +77,20 @@ export async function PATCH(request: Request, context: { params: Promise<{ token
   const action = body.action;
   const startLocal = typeof body.startLocal === "string" ? body.startLocal : "";
   if (action !== "cancel" && action !== "reschedule") return Response.json({ error: "Choose cancel or reschedule." }, { status: 400 });
+  const isOwner = await isOwnerKey(token, body.ownerKey);
   if (action === "reschedule" && !startLocal) return Response.json({ error: "Choose a new meeting time." }, { status: 400 });
   if (action === "reschedule" && startLocal === booking.start_local) return Response.json({ error: "Choose a different meeting time." }, { status: 400 });
-  if (booking.status === "cancelled") return Response.json({ booking: publicBooking(booking) });
+  if (booking.status === "cancelled") return Response.json({ booking: publicBooking(booking, isOwner) });
   const mutationLease = await acquireMutationLock(booking.id);
   if (!mutationLease) return Response.json({ error: "This meeting is already being updated. Wait a moment and try again." }, { status: 409 });
 
   const manageUrl = `${bookingConfig.publicOrigin}/manage/${token}`;
+  // When the attendee makes the change, tell the owner. When the owner does, the attendee's calendar invitation update tells them.
+  const notifyOwner = async (updated: BookingRow, action: "rescheduled" | "cancelled") => {
+    if (isOwner) return;
+    try { await sendAttendeeChangeNotification(updated, { action, previousStartLocal: booking.start_local }, await ownerManageUrl(bookingConfig.publicOrigin, token)); }
+    catch (error) { console.error("Booking change notification could not be sent", error); }
+  };
   try {
     if (action === "cancel") {
       try {
@@ -97,7 +109,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ token
         env.DB.prepare("INSERT INTO booking_changes (booking_id, action, previous_start_local) VALUES (?1, 'cancelled', ?2)").bind(booking.id, booking.start_local),
         env.DB.prepare("DELETE FROM booking_slot_locks WHERE booking_id = ?1").bind(booking.id),
       ]);
-      return Response.json({ booking: publicBooking({ ...booking, status: "cancelled" }) });
+      await notifyOwner({ ...booking, status: "cancelled" }, "cancelled");
+      return Response.json({ booking: publicBooking({ ...booking, status: "cancelled" }, isOwner) });
     }
 
     const validationError = validateSlot(startLocal, booking.duration_minutes);
@@ -105,7 +118,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ token
     const endLocal = addMinutes(startLocal, booking.duration_minutes);
     const checkRange = bufferedRange(startLocal, endLocal);
     try {
-      const busy = await calendarBusyTimes(ukLocalToUtcIso(checkRange.start), ukLocalToUtcIso(checkRange.end), { freshApple: true });
+      const busy = await calendarBusyTimes(ukLocalToUtcIso(checkRange.start), ukLocalToUtcIso(checkRange.end), { freshApple: true, includeDecoy: !isOwner });
       if (busy.some((item) => !isBookingEvent(item, booking) && blocksSlot(item, startLocal, endLocal))) {
         return Response.json({ error: "That time has just been taken. Choose another." }, { status: 409 });
       }
@@ -156,7 +169,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ token
       await releaseSlots(booking.id, addedSlots);
       return Response.json({ error: "We couldn’t save the new time. Try again." }, { status: 502 });
     }
-    return Response.json({ booking: publicBooking(updated) });
+    await notifyOwner(updated, "rescheduled");
+    return Response.json({ booking: publicBooking(updated, isOwner) });
   } finally {
     await releaseMutationLock(booking.id, mutationLease);
   }

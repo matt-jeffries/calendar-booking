@@ -9,6 +9,7 @@ import { enforceIdentifierRateLimit, enforceRateLimit, readJsonBody, requireSame
 import { ukLocalToUtcIso } from "@/lib/client-time";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { contextWithTopic } from "@/lib/meeting-topic";
+import { ownerManageUrl } from "@/lib/owner-access";
 
 async function deleteLocalBooking(bookingId: string) {
   if (!env.DB) return;
@@ -108,7 +109,7 @@ export async function POST(request: Request) {
           .bind(microsoftEventId, id).run();
         const row = await env.DB.prepare("SELECT * FROM bookings WHERE id = ?1").bind(id).first<BookingRow>();
         if (row) {
-          try { await sendNewBookingNotification(row, manageUrl); }
+          try { await sendNewBookingNotification(row, await ownerManageUrl(bookingConfig.publicOrigin, token)); }
           catch (error) { console.error("Booking attention notification could not be sent", error); }
         }
         return Response.json({ manageUrl, meetingUrl, integrationStatus: "needs_attention" }, { status: 202, headers: { "cache-control": "no-store" } });
@@ -121,7 +122,7 @@ export async function POST(request: Request) {
   }
   try {
     const row = await env.DB.prepare("SELECT * FROM bookings WHERE id = ?1").bind(id).first<BookingRow>();
-    if (row) await sendNewBookingNotification(row, manageUrl);
+    if (row) await sendNewBookingNotification(row, await ownerManageUrl(bookingConfig.publicOrigin, token));
   } catch (error) {
     console.error("New booking notification could not be sent", error);
   }
