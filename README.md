@@ -30,7 +30,7 @@ You still need the relevant provider accounts, and a custom domain has its own r
 - optional Apple/iCloud availability across selected calendars
 - private cancellation and rescheduling links
 - Cloudflare Turnstile bot protection and D1 storage
-- optional Resend notifications to the calendar owner
+- optional Resend notifications to the calendar owner, with one-click links to move or cancel each booking (the attendee gets an updated invitation), and an email when an attendee moves or cancels
 - configurable working hours, notice period, rates, branding and social preview
 
 ## Prerequisites

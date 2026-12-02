@@ -12,7 +12,7 @@ export type CalendarBusyTime = {
   end: string;
 };
 
-export async function calendarBusyTimes(start: string, end: string, options: { freshApple?: boolean } = {}) {
+export async function calendarBusyTimes(start: string, end: string, options: { freshApple?: boolean; includeDecoy?: boolean } = {}) {
   const [microsoft, google, apple] = await Promise.all([
     microsoftBusyTimes(start, end),
     googleBusyTimes(start, end),
@@ -22,7 +22,8 @@ export async function calendarBusyTimes(start: string, end: string, options: { f
     ...microsoft.map((item) => ({ ...item, provider: "microsoft" as const })),
     ...google.map((item) => ({ ...item, provider: "google" as const })),
     ...apple.map((item) => ({ ...item, provider: "apple" as const })),
-    ...decoyBusyTimes(start, end).map((item) => ({ ...item, provider: "decoy" as const })),
+    // The owner sees their real free time; decoy blocks are only for visitors.
+    ...(options.includeDecoy === false ? [] : decoyBusyTimes(start, end)).map((item) => ({ ...item, provider: "decoy" as const })),
   ];
 }
 
