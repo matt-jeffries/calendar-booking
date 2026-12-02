@@ -4,6 +4,7 @@ import { getBookingConfig } from "@/lib/runtime-config";
 import { addMinutes, bookingByToken, londonNowLocal } from "@/lib/booking-server";
 import { enforceIdentifierRateLimit, enforceRateLimit } from "@/lib/http-security";
 import { ukLocalToUtcIso } from "@/lib/client-time";
+import { isOwnerKey } from "@/lib/owner-access";
 
 const maximumRangeDays = 46;
 const calendarPaddingDays = 46;
@@ -50,12 +51,13 @@ export async function GET(request: Request) {
   try {
     const manageToken = request.headers.get("x-booking-token");
     const excludedBooking = manageToken ? await bookingByToken(manageToken) : null;
+    const isOwner = Boolean(excludedBooking && manageToken && await isOwnerKey(manageToken, request.headers.get("x-owner-key")));
     const effectiveFrom = from < today ? today : from;
     const effectiveTo = to > lastBookableDate ? lastBookableDate : to;
     const rangeStart = `${effectiveFrom}T00:00:00`;
     const rangeEnd = `${effectiveTo}T23:59:59`;
     const [calendarBusy, bookings] = await Promise.all([
-      calendarBusyTimes(ukLocalToUtcIso(rangeStart), ukLocalToUtcIso(rangeEnd)),
+      calendarBusyTimes(ukLocalToUtcIso(rangeStart), ukLocalToUtcIso(rangeEnd), { includeDecoy: !isOwner }),
       env.DB.prepare(`SELECT start_local AS start, end_local AS end FROM bookings WHERE status = 'active' AND start_local < ?1 AND end_local > ?2${excludedBooking ? " AND id <> ?3" : ""}`)
         .bind(rangeEnd, rangeStart, ...(excludedBooking ? [excludedBooking.id] : [])).all<{ start: string; end: string }>(),
     ]);
